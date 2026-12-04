@@ -80,7 +80,7 @@ func NewTokenService(env *config.Env) *TokenService {
 	if public != nil {
 		configured, err := utils.ParsePublicKey(env.String("JWT_PUBLIC_KEY", ""))
 		if err != nil || !configured.Equal(public) {
-			slog.Warn("JWT_PUBLIC_KEY is not the public half of JWT_PRIVATE_KEY, so the other services will refuse every token; generate both with: go run . jwt:keys")
+			slog.Warn("JWT_PUBLIC_KEY is not the public half of JWT_PRIVATE_KEY, so the other services will refuse every token; make both from one openssl key, as server/.env.example shows")
 		}
 	}
 
@@ -181,11 +181,11 @@ func (s *TokenService) RevokeAll(ctx context.Context, userID int64) error {
 }
 
 // parsePrivateKey reads a hex-encoded Ed25519 seed (64 characters), the
-// format jwt:keys prints.
+// format server/.env.example shows how to make.
 func parsePrivateKey(text string) (ed25519.PrivateKey, error) {
 	seed, err := hex.DecodeString(strings.TrimSpace(text))
 	if err != nil || len(seed) != ed25519.SeedSize {
-		return nil, errors.New("want 64 hex characters, as printed by: go run . jwt:keys")
+		return nil, errors.New("want 64 hex characters; see server/.env.example for how to make the keys")
 	}
 
 	return ed25519.NewKeyFromSeed(seed), nil
