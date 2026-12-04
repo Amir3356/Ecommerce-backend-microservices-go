@@ -1,0 +1,17 @@
+.git
+.gitignore
+.env
+.env.*
+!.env.example
+Dockerfile
+.dockerignore
+*.md
+app
+storage/
+tmp/
+*.test
+*.out
+coverage*
+.air.toml
+.vscode/
+.idea/

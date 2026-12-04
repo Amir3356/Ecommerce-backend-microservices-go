@@ -1,0 +1,356 @@
+# Runs the API gateway and all eight services with one Postgres server.
+# Every port, URL and password comes from .env in this folder:
+#
+#   cp .env.example .env        # then set INTERNAL_API_KEY and the JWT keys
+#   docker compose up --build
+#
+# Each "<name>-migrate" container creates its service's database if
+# needed, runs its migrations once and exits; the service starts after it.
+name: ecommerce-services
+
+x-app: &app
+  restart: unless-stopped
+
+# Settings every service gets.
+x-env: &env
+  APP_ENV: ${APP_ENV:-local}
+  APP_DEBUG: ${APP_DEBUG:-false}
+  LOG_LEVEL: ${LOG_LEVEL:-info}
+  SERVER_HOST: 0.0.0.0
+  SERVICE_TIMEOUT: ${SERVICE_TIMEOUT:-5}
+  INTERNAL_API_KEY: ${INTERNAL_API_KEY:?Set INTERNAL_API_KEY in .env}
+  # Every service checks login tokens (JWTs) itself with the public key.
+  JWT_PUBLIC_KEY: ${JWT_PUBLIC_KEY:?Set JWT_PUBLIC_KEY in .env}
+  JWT_ISSUER: ${JWT_ISSUER:?Set JWT_ISSUER in .env}
+  CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-}
+  # Most open database connections each service keeps in its pool.
+  DB_MAX_CONNECTIONS: ${DB_MAX_CONNECTIONS:?Set DB_MAX_CONNECTIONS in .env}
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    # Logs every query slower than POSTGRES_SLOW_QUERY_MS, so slow queries show up in "docker compose logs
+    # postgres". max_connections must cover every service's pool.
+    command:
+      - postgres
+      - -c
+      - log_min_duration_statement=${POSTGRES_SLOW_QUERY_MS:?Set POSTGRES_SLOW_QUERY_MS in .env}
+      - -c
+      - max_connections=${POSTGRES_MAX_CONNECTIONS:?Set POSTGRES_MAX_CONNECTIONS in .env}
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    ports:
+      - "127.0.0.1:${POSTGRES_HOST_PORT:?Set POSTGRES_HOST_PORT in .env}:${POSTGRES_PORT:?Set POSTGRES_PORT in .env}"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\""]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  auth-migrate:
+    build: ./auth-service
+    image: ecommerce/auth-service
+    command: ["migrate", "--force"]
+    environment: &auth-env
+      <<: *env
+      SERVER_PORT: ${AUTH_SERVICE_PORT:?Set AUTH_SERVICE_PORT in .env}
+      DATABASE_URL: ${AUTH_DATABASE_URL:?Set AUTH_DATABASE_URL in .env}
+      NOTIFICATION_SERVICE_URL: ${NOTIFICATION_SERVICE_URL:?Set NOTIFICATION_SERVICE_URL in .env}
+      APP_KEY: ${AUTH_APP_KEY:?Set AUTH_APP_KEY in .env}
+      JWT_PRIVATE_KEY: ${JWT_PRIVATE_KEY:?Set JWT_PRIVATE_KEY in .env}
+      JWT_ACCESS_TOKEN_EXPIRE_MINUTES: ${JWT_ACCESS_TOKEN_EXPIRE_MINUTES:?Set JWT_ACCESS_TOKEN_EXPIRE_MINUTES in .env}
+      JWT_REFRESH_TOKEN_EXPIRE_DAYS: ${JWT_REFRESH_TOKEN_EXPIRE_DAYS:?Set JWT_REFRESH_TOKEN_EXPIRE_DAYS in .env}
+      JWT_COOKIE_SECURE: ${JWT_COOKIE_SECURE:?Set JWT_COOKIE_SECURE in .env}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      GOOGLE_REDIRECT_URI: ${GOOGLE_REDIRECT_URI:?Set GOOGLE_REDIRECT_URI in .env}
+      GOOGLE_LOGIN_FRONTEND_URL: ${GOOGLE_LOGIN_FRONTEND_URL:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  auth-service:
+    <<: *app
+    build: ./auth-service
+    image: ecommerce/auth-service
+    environment: *auth-env
+    ports:
+      - "${AUTH_SERVICE_PORT:?Set AUTH_SERVICE_PORT in .env}:${AUTH_SERVICE_PORT:?Set AUTH_SERVICE_PORT in .env}"
+    depends_on:
+      auth-migrate:
+        condition: service_completed_successfully
+
+  user-migrate:
+    build: ./user-service
+    image: ecommerce/user-service
+    command: ["migrate", "--force"]
+    environment: &user-env
+      <<: *env
+      SERVER_PORT: ${USER_SERVICE_PORT:?Set USER_SERVICE_PORT in .env}
+      DATABASE_URL: ${USER_DATABASE_URL:?Set USER_DATABASE_URL in .env}
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  user-service:
+    <<: *app
+    build: ./user-service
+    image: ecommerce/user-service
+    environment: *user-env
+    ports:
+      - "${USER_SERVICE_PORT:?Set USER_SERVICE_PORT in .env}:${USER_SERVICE_PORT:?Set USER_SERVICE_PORT in .env}"
+    depends_on:
+      user-migrate:
+        condition: service_completed_successfully
+
+  inventory-migrate:
+    build: ./inventory-service
+    image: ecommerce/inventory-service
+    command: ["migrate", "--force"]
+    environment: &inventory-env
+      <<: *env
+      SERVER_PORT: ${INVENTORY_SERVICE_PORT:?Set INVENTORY_SERVICE_PORT in .env}
+      DATABASE_URL: ${INVENTORY_DATABASE_URL:?Set INVENTORY_DATABASE_URL in .env}
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  inventory-service:
+    <<: *app
+    build: ./inventory-service
+    image: ecommerce/inventory-service
+    environment: *inventory-env
+    ports:
+      - "${INVENTORY_SERVICE_PORT:?Set INVENTORY_SERVICE_PORT in .env}:${INVENTORY_SERVICE_PORT:?Set INVENTORY_SERVICE_PORT in .env}"
+    depends_on:
+      inventory-migrate:
+        condition: service_completed_successfully
+
+  product-migrate:
+    build: ./product-service
+    image: ecommerce/product-service
+    command: ["migrate", "--force"]
+    environment: &product-env
+      <<: *env
+      SERVER_PORT: ${PRODUCT_SERVICE_PORT:?Set PRODUCT_SERVICE_PORT in .env}
+      DATABASE_URL: ${PRODUCT_DATABASE_URL:?Set PRODUCT_DATABASE_URL in .env}
+      # Every product change is sent to search-service.
+      SEARCH_SERVICE_URL: ${SEARCH_SERVICE_URL:?Set SEARCH_SERVICE_URL in .env}
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  product-service:
+    <<: *app
+    build: ./product-service
+    image: ecommerce/product-service
+    environment: *product-env
+    ports:
+      - "${PRODUCT_SERVICE_PORT:?Set PRODUCT_SERVICE_PORT in .env}:${PRODUCT_SERVICE_PORT:?Set PRODUCT_SERVICE_PORT in .env}"
+    depends_on:
+      product-migrate:
+        condition: service_completed_successfully
+
+  category-migrate:
+    build: ./category-service
+    image: ecommerce/category-service
+    command: ["migrate", "--force"]
+    environment: &category-env
+      <<: *env
+      SERVER_PORT: ${CATEGORY_SERVICE_PORT:?Set CATEGORY_SERVICE_PORT in .env}
+      DATABASE_URL: ${CATEGORY_DATABASE_URL:?Set CATEGORY_DATABASE_URL in .env}
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  category-service:
+    <<: *app
+    build: ./category-service
+    image: ecommerce/category-service
+    environment: *category-env
+    ports:
+      - "${CATEGORY_SERVICE_PORT:?Set CATEGORY_SERVICE_PORT in .env}:${CATEGORY_SERVICE_PORT:?Set CATEGORY_SERVICE_PORT in .env}"
+    depends_on:
+      category-migrate:
+        condition: service_completed_successfully
+
+  payment-migrate:
+    build: ./payment-service
+    image: ecommerce/payment-service
+    command: ["migrate", "--force"]
+    environment: &payment-env
+      <<: *env
+      SERVER_PORT: ${PAYMENT_SERVICE_PORT:?Set PAYMENT_SERVICE_PORT in .env}
+      DATABASE_URL: ${PAYMENT_DATABASE_URL:?Set PAYMENT_DATABASE_URL in .env}
+      ORDER_SERVICE_URL: ${ORDER_SERVICE_URL:?Set ORDER_SERVICE_URL in .env}
+      PAYMENT_CURRENCY: ${PAYMENT_CURRENCY:?Set PAYMENT_CURRENCY in .env}
+      NOTIFICATION_SERVICE_URL: ${NOTIFICATION_SERVICE_URL:?Set NOTIFICATION_SERVICE_URL in .env}
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  payment-service:
+    <<: *app
+    build: ./payment-service
+    image: ecommerce/payment-service
+    environment: *payment-env
+    ports:
+      - "${PAYMENT_SERVICE_PORT:?Set PAYMENT_SERVICE_PORT in .env}:${PAYMENT_SERVICE_PORT:?Set PAYMENT_SERVICE_PORT in .env}"
+    depends_on:
+      payment-migrate:
+        condition: service_completed_successfully
+
+  order-migrate:
+    build: ./order-service
+    image: ecommerce/order-service
+    command: ["migrate", "--force"]
+    environment: &order-env
+      <<: *env
+      SERVER_PORT: ${ORDER_SERVICE_PORT:?Set ORDER_SERVICE_PORT in .env}
+      DATABASE_URL: ${ORDER_DATABASE_URL:?Set ORDER_DATABASE_URL in .env}
+      PRODUCT_SERVICE_URL: ${PRODUCT_SERVICE_URL:?Set PRODUCT_SERVICE_URL in .env}
+      INVENTORY_SERVICE_URL: ${INVENTORY_SERVICE_URL:?Set INVENTORY_SERVICE_URL in .env}
+      NOTIFICATION_SERVICE_URL: ${NOTIFICATION_SERVICE_URL:?Set NOTIFICATION_SERVICE_URL in .env}
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  order-service:
+    <<: *app
+    build: ./order-service
+    image: ecommerce/order-service
+    environment: *order-env
+    ports:
+      - "${ORDER_SERVICE_PORT:?Set ORDER_SERVICE_PORT in .env}:${ORDER_SERVICE_PORT:?Set ORDER_SERVICE_PORT in .env}"
+    depends_on:
+      order-migrate:
+        condition: service_completed_successfully
+
+  notification-migrate:
+    build: ./notification-service
+    image: ecommerce/notification-service
+    command: ["migrate", "--force"]
+    environment: &notification-env
+      <<: *env
+      SERVER_PORT: ${NOTIFICATION_SERVICE_PORT:?Set NOTIFICATION_SERVICE_PORT in .env}
+      DATABASE_URL: ${NOTIFICATION_DATABASE_URL:?Set NOTIFICATION_DATABASE_URL in .env}
+      MAIL_MAILER: ${MAIL_MAILER:?Set MAIL_MAILER in .env}
+      MAIL_HOST: ${MAIL_HOST:-}
+      MAIL_PORT: ${MAIL_PORT:-587}
+      MAIL_USERNAME: ${MAIL_USERNAME:-}
+      MAIL_PASSWORD: ${MAIL_PASSWORD:-}
+      MAIL_ENCRYPTION: ${MAIL_ENCRYPTION:-tls}
+      MAIL_FROM_ADDRESS: ${MAIL_FROM_ADDRESS:?Set MAIL_FROM_ADDRESS in .env}
+      MAIL_FROM_NAME: ${MAIL_FROM_NAME:?Set MAIL_FROM_NAME in .env}
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  notification-service:
+    <<: *app
+    build: ./notification-service
+    image: ecommerce/notification-service
+    environment: *notification-env
+    ports:
+      - "${NOTIFICATION_SERVICE_PORT:?Set NOTIFICATION_SERVICE_PORT in .env}:${NOTIFICATION_SERVICE_PORT:?Set NOTIFICATION_SERVICE_PORT in .env}"
+    depends_on:
+      notification-migrate:
+        condition: service_completed_successfully
+
+  cart-migrate:
+    build: ./cart-service
+    image: ecommerce/cart-service
+    command: ["migrate", "--force"]
+    environment: &cart-env
+      <<: *env
+      SERVER_PORT: ${CART_SERVICE_PORT:?Set CART_SERVICE_PORT in .env}
+      DATABASE_URL: ${CART_DATABASE_URL:?Set CART_DATABASE_URL in .env}
+      PRODUCT_SERVICE_URL: ${PRODUCT_SERVICE_URL:?Set PRODUCT_SERVICE_URL in .env}
+      ORDER_SERVICE_URL: ${ORDER_SERVICE_URL:?Set ORDER_SERVICE_URL in .env}
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  cart-service:
+    <<: *app
+    build: ./cart-service
+    image: ecommerce/cart-service
+    environment: *cart-env
+    ports:
+      - "${CART_SERVICE_PORT:?Set CART_SERVICE_PORT in .env}:${CART_SERVICE_PORT:?Set CART_SERVICE_PORT in .env}"
+    depends_on:
+      cart-migrate:
+        condition: service_completed_successfully
+
+  search-migrate:
+    build: ./search-service
+    image: ecommerce/search-service
+    command: ["migrate", "--force"]
+    environment: &search-env
+      <<: *env
+      SERVER_PORT: ${SEARCH_SERVICE_PORT:?Set SEARCH_SERVICE_PORT in .env}
+      DATABASE_URL: ${SEARCH_DATABASE_URL:?Set SEARCH_DATABASE_URL in .env}
+      PRODUCT_SERVICE_URL: ${PRODUCT_SERVICE_URL:?Set PRODUCT_SERVICE_URL in .env}
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  search-service:
+    <<: *app
+    build: ./search-service
+    image: ecommerce/search-service
+    environment: *search-env
+    ports:
+      - "${SEARCH_SERVICE_PORT:?Set SEARCH_SERVICE_PORT in .env}:${SEARCH_SERVICE_PORT:?Set SEARCH_SERVICE_PORT in .env}"
+    depends_on:
+      search-migrate:
+        condition: service_completed_successfully
+
+  # nginx API gateway: routes /api/v1/* to the services (see gateway/config).
+  gateway:
+    <<: *app
+    build: ./gateway
+    image: ecommerce/gateway
+    environment:
+      GATEWAY_PORT: ${GATEWAY_PORT:?Set GATEWAY_PORT in .env}
+      GATEWAY_RATE_LIMIT: ${GATEWAY_RATE_LIMIT:-120}
+      AUTH_SERVICE_HOST: ${AUTH_SERVICE_HOST:?Set AUTH_SERVICE_HOST in .env}
+      AUTH_SERVICE_PORT: ${AUTH_SERVICE_PORT:?Set AUTH_SERVICE_PORT in .env}
+      USER_SERVICE_HOST: ${USER_SERVICE_HOST:?Set USER_SERVICE_HOST in .env}
+      USER_SERVICE_PORT: ${USER_SERVICE_PORT:?Set USER_SERVICE_PORT in .env}
+      INVENTORY_SERVICE_HOST: ${INVENTORY_SERVICE_HOST:?Set INVENTORY_SERVICE_HOST in .env}
+      INVENTORY_SERVICE_PORT: ${INVENTORY_SERVICE_PORT:?Set INVENTORY_SERVICE_PORT in .env}
+      PRODUCT_SERVICE_HOST: ${PRODUCT_SERVICE_HOST:?Set PRODUCT_SERVICE_HOST in .env}
+      PRODUCT_SERVICE_PORT: ${PRODUCT_SERVICE_PORT:?Set PRODUCT_SERVICE_PORT in .env}
+      CATEGORY_SERVICE_HOST: ${CATEGORY_SERVICE_HOST:?Set CATEGORY_SERVICE_HOST in .env}
+      CATEGORY_SERVICE_PORT: ${CATEGORY_SERVICE_PORT:?Set CATEGORY_SERVICE_PORT in .env}
+      PAYMENT_SERVICE_HOST: ${PAYMENT_SERVICE_HOST:?Set PAYMENT_SERVICE_HOST in .env}
+      PAYMENT_SERVICE_PORT: ${PAYMENT_SERVICE_PORT:?Set PAYMENT_SERVICE_PORT in .env}
+      ORDER_SERVICE_HOST: ${ORDER_SERVICE_HOST:?Set ORDER_SERVICE_HOST in .env}
+      ORDER_SERVICE_PORT: ${ORDER_SERVICE_PORT:?Set ORDER_SERVICE_PORT in .env}
+      NOTIFICATION_SERVICE_HOST: ${NOTIFICATION_SERVICE_HOST:?Set NOTIFICATION_SERVICE_HOST in .env}
+      NOTIFICATION_SERVICE_PORT: ${NOTIFICATION_SERVICE_PORT:?Set NOTIFICATION_SERVICE_PORT in .env}
+      CART_SERVICE_HOST: ${CART_SERVICE_HOST:?Set CART_SERVICE_HOST in .env}
+      CART_SERVICE_PORT: ${CART_SERVICE_PORT:?Set CART_SERVICE_PORT in .env}
+      SEARCH_SERVICE_HOST: ${SEARCH_SERVICE_HOST:?Set SEARCH_SERVICE_HOST in .env}
+      SEARCH_SERVICE_PORT: ${SEARCH_SERVICE_PORT:?Set SEARCH_SERVICE_PORT in .env}
+    ports:
+      - "${GATEWAY_PORT:?Set GATEWAY_PORT in .env}:${GATEWAY_PORT:?Set GATEWAY_PORT in .env}"
+    depends_on:
+      - auth-service
+      - user-service
+      - inventory-service
+      - product-service
+      - category-service
+      - payment-service
+      - order-service
+      - notification-service
+      - cart-service
+      - search-service
+
+volumes:
+  pgdata:
