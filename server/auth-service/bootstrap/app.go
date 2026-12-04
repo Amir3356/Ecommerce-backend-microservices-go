@@ -7,7 +7,6 @@ import (
 	"go.laravel.com/db/postgres"
 	"go.laravel.com/middleware"
 
-	"auth-service/commands"
 	"auth-service/migrations"
 	"auth-service/routes"
 	"auth-service/services"
@@ -35,7 +34,6 @@ func Options() laravel.Options {
 
 		Drivers:    []db.Driver{postgres.Driver},
 		Migrations: migrations.All,
-		Commands:   []laravel.Command{commands.JWTKeys{}},
 
 		Services: laravel.BuildServices(services.New),
 	}
