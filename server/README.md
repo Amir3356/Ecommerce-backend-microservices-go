@@ -97,13 +97,21 @@ To move a service to another port, change its `<NAME>_SERVICE_PORT`. Its URL is 
 cp .env.example .env
 # In .env, set:
 #   INTERNAL_API_KEY   openssl rand -hex 32
-#   AUTH_APP_KEY       cd auth-service && go run . key:generate --show
-#   JWT_PRIVATE_KEY and JWT_PUBLIC_KEY, printed together by:
-#                      cd auth-service && go run . jwt:keys
+#   AUTH_APP_KEY       echo "base64:$(openssl rand -base64 32)"
+#   JWT_PRIVATE_KEY and JWT_PUBLIC_KEY (see below)
 docker compose up --build
 ```
 
-Without Go installed, print the JWT keys with Docker instead: `docker build -t ecommerce/auth-service auth-service && docker run --rm ecommerce/auth-service jwt:keys`. Compose stops with a message naming any of these values that is still empty.
+Make the JWT key pair (Ed25519, 64 hex characters each) with openssl:
+
+```shell
+openssl genpkey -algorithm ed25519 -out jwt.pem
+echo "JWT_PRIVATE_KEY=$(openssl pkey -in jwt.pem -outform DER | tail -c 32 | xxd -p -c 64)"
+echo "JWT_PUBLIC_KEY=$(openssl pkey -in jwt.pem -pubout -outform DER | tail -c 32 | xxd -p -c 64)"
+rm jwt.pem
+```
+
+Compose stops with a message naming any of these values that is still empty.
 
 Postgres is published on `127.0.0.1:${POSTGRES_HOST_PORT}` (5433 by default). Each service has its own database, named after it (`auth_service`, `user_service`, `inventory_service`, `product_service`, `category_service`, `payment_service`, `order_service`, `notification_service`, `cart_service`, `search_service`). Each `*-migrate` container creates its database if it doesn't exist, runs that service's migrations and exits, and then the service starts.
 
